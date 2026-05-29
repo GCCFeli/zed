@@ -62,7 +62,7 @@ pub struct WindowsWindowState {
     pub hovered: Cell<bool>,
     pub direct_manipulation: DirectManipulationHandler,
 
-    pub renderer: RefCell<DirectXRenderer>,
+    pub renderer: RefCell<crate::wgpu_window_renderer::WindowsRenderer>,
     /// Set after a GPU device-lost recovery so the next `draw_window` call is
     /// treated as a forced render. This guarantees the next frame both
     /// re-enables drawing (via `mark_drawable`) and bypasses the GPUI view
@@ -132,8 +132,10 @@ impl WindowsWindowState {
         };
         let border_offset = WindowBorderOffset::default();
         let restore_from_minimized = None;
-        let renderer = DirectXRenderer::new(hwnd, directx_devices, disable_direct_composition)
-            .context("Creating DirectX renderer")?;
+        let renderer = crate::wgpu_window_renderer::WindowsRenderer::DirectX(
+            DirectXRenderer::new(hwnd, directx_devices, disable_direct_composition)
+                .context("Creating DirectX renderer")?,
+        );
         let callbacks = Callbacks::default();
         let input_handler = None;
         let pending_surrogate = None;
@@ -943,8 +945,7 @@ impl PlatformWindow for WindowsWindow {
         self.state
             .renderer
             .borrow_mut()
-            .draw(scene, self.state.background_appearance.get())
-            .log_err();
+            .draw(scene, self.state.background_appearance.get());
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -956,7 +957,7 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
-        self.state.renderer.borrow().gpu_specs().log_err()
+        self.state.renderer.borrow().gpu_specs()
     }
 
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {

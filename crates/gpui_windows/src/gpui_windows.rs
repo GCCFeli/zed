@@ -18,6 +18,7 @@ mod system_settings;
 mod util;
 mod vsync;
 mod window;
+mod wgpu_window_renderer;
 mod wrapper;
 
 pub(crate) use clipboard::*;
