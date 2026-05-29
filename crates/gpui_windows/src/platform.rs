@@ -66,6 +66,11 @@ pub(crate) struct WindowsPlatformState {
     /// Shared with each window so `WM_SETCURSOR` can read it directly.
     pub(crate) cursor_visible: Arc<AtomicBool>,
     directx_devices: RefCell<Option<DirectXDevices>>,
+    /// Shared wgpu GPU context coordinating device recovery across windows.
+    // used in Phase 2 when constructing WgpuRenderer
+    #[cfg(feature = "wgpu")]
+    #[allow(dead_code)]
+    pub(crate) gpu_context: gpui_wgpu::GpuContext,
 }
 
 #[derive(Default)]
@@ -92,6 +97,8 @@ impl WindowsPlatformState {
             cursor_visible: Arc::new(AtomicBool::new(true)),
             directx_devices: RefCell::new(directx_devices),
             menus: RefCell::new(Vec::new()),
+            #[cfg(feature = "wgpu")]
+            gpu_context: std::rc::Rc::new(std::cell::RefCell::new(None)),
         }
     }
 }
