@@ -7979,6 +7979,7 @@ dependencies = [
  "etagere",
  "futures 0.3.32",
  "gpui",
+ "gpui_wgpu",
  "image",
  "itertools 0.14.0",
  "log",
