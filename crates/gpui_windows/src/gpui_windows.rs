@@ -2,6 +2,8 @@
 
 mod clipboard;
 mod destination_list;
+#[cfg(feature = "wgpu")]
+mod raw_window;
 mod direct_manipulation;
 mod direct_write;
 mod directx_atlas;
