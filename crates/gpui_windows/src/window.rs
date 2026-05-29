@@ -101,6 +101,18 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) parent_hwnd: Option<HWND>,
 }
 
+/// Returns true when the `wgpu` feature is active and the `GPUI_RENDERER`
+/// environment variable is set to `wgpu` (case-insensitive).
+///
+/// The default is always D3D11; the flag lets developers opt in at runtime
+/// without a recompile.  Phase 4 will flip the default.
+#[cfg(feature = "wgpu")]
+fn use_wgpu_renderer() -> bool {
+    std::env::var("GPUI_RENDERER")
+        .map(|value| value.eq_ignore_ascii_case("wgpu"))
+        .unwrap_or(false)
+}
+
 impl WindowsWindowState {
     fn new(
         hwnd: HWND,
@@ -113,29 +125,57 @@ impl WindowsWindowState {
         appearance: WindowAppearance,
         disable_direct_composition: bool,
         invalidate_devices: Arc<AtomicBool>,
+        #[cfg(feature = "wgpu")] gpu_context: gpui_wgpu::GpuContext,
     ) -> Result<Self> {
         let scale_factor = {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
             monitor_dpi / USER_DEFAULT_SCREEN_DPI as f32
         };
         let origin = logical_point(window_params.x as f32, window_params.y as f32, scale_factor);
-        let logical_size = {
-            let physical_size = size(
-                DevicePixels(window_params.cx),
-                DevicePixels(window_params.cy),
-            );
-            physical_size.to_pixels(scale_factor)
-        };
+        let physical_size = size(
+            DevicePixels(window_params.cx),
+            DevicePixels(window_params.cy),
+        );
+        let logical_size = physical_size.to_pixels(scale_factor);
         let fullscreen_restore_bounds = Bounds {
             origin,
             size: logical_size,
         };
         let border_offset = WindowBorderOffset::default();
         let restore_from_minimized = None;
-        let renderer = crate::wgpu_window_renderer::WindowsRenderer::DirectX(
-            DirectXRenderer::new(hwnd, directx_devices, disable_direct_composition)
-                .context("Creating DirectX renderer")?,
-        );
+        let renderer = {
+            #[cfg(feature = "wgpu")]
+            if use_wgpu_renderer() {
+                // `get_module_handle()` returns the HMODULE for the current executable image,
+                // which is what Win32 requires when creating a wgpu surface on a window we own.
+                let hinstance = get_module_handle().0 as isize;
+                let raw = crate::raw_window::RawWindow {
+                    hwnd: hwnd.0 as isize,
+                    hinstance,
+                };
+                let config = gpui_wgpu::WgpuSurfaceConfig {
+                    size: physical_size,
+                    // Transparency is not wired up yet; Phase 3 will call
+                    // update_transparency when the window background changes.
+                    transparent: false,
+                    // Fifo (VSync) is the default; Phase 3 can expose this if needed.
+                    preferred_present_mode: None,
+                };
+                let renderer = gpui_wgpu::WgpuRenderer::new(gpu_context, &raw, config, None)
+                    .context("Creating wgpu renderer")?;
+                crate::wgpu_window_renderer::WindowsRenderer::Wgpu { renderer, raw }
+            } else {
+                crate::wgpu_window_renderer::WindowsRenderer::DirectX(
+                    DirectXRenderer::new(hwnd, directx_devices, disable_direct_composition)
+                        .context("Creating DirectX renderer")?,
+                )
+            }
+            #[cfg(not(feature = "wgpu"))]
+            crate::wgpu_window_renderer::WindowsRenderer::DirectX(
+                DirectXRenderer::new(hwnd, directx_devices, disable_direct_composition)
+                    .context("Creating DirectX renderer")?,
+            )
+        };
         let callbacks = Callbacks::default();
         let input_handler = None;
         let pending_surrogate = None;
@@ -255,6 +295,8 @@ impl WindowsWindowInner {
             context.appearance,
             context.disable_direct_composition,
             context.invalidate_devices.clone(),
+            #[cfg(feature = "wgpu")]
+            context.gpu_context.clone(),
         )?;
 
         Ok(Rc::new(Self {
@@ -399,6 +441,9 @@ struct WindowCreateContext {
     directx_devices: DirectXDevices,
     invalidate_devices: Arc<AtomicBool>,
     parent_hwnd: Option<HWND>,
+    /// Shared wgpu GPU context; present only when the `wgpu` feature is enabled.
+    #[cfg(feature = "wgpu")]
+    gpu_context: gpui_wgpu::GpuContext,
 }
 
 impl WindowsWindow {
@@ -419,6 +464,8 @@ impl WindowsWindow {
             disable_direct_composition,
             directx_devices,
             invalidate_devices,
+            #[cfg(feature = "wgpu")]
+            gpu_context,
         } = creation_info;
         register_window_class(icon);
         let parent_hwnd = if params.kind == WindowKind::Dialog {
@@ -502,6 +549,8 @@ impl WindowsWindow {
             directx_devices,
             invalidate_devices,
             parent_hwnd,
+            #[cfg(feature = "wgpu")]
+            gpu_context,
         };
         let creation_result = unsafe {
             CreateWindowExW(

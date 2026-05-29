@@ -67,9 +67,7 @@ pub(crate) struct WindowsPlatformState {
     pub(crate) cursor_visible: Arc<AtomicBool>,
     directx_devices: RefCell<Option<DirectXDevices>>,
     /// Shared wgpu GPU context coordinating device recovery across windows.
-    // used in Phase 2 when constructing WgpuRenderer
     #[cfg(feature = "wgpu")]
-    #[allow(dead_code)]
     pub(crate) gpu_context: gpui_wgpu::GpuContext,
 }
 
@@ -237,6 +235,8 @@ impl WindowsPlatform {
             disable_direct_composition: self.disable_direct_composition,
             directx_devices: self.inner.state.directx_devices.borrow().clone().unwrap(),
             invalidate_devices: self.invalidate_devices.clone(),
+            #[cfg(feature = "wgpu")]
+            gpu_context: self.inner.state.gpu_context.clone(),
         }
     }
 
@@ -1061,6 +1061,10 @@ pub(crate) struct WindowCreationInfo {
     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
     /// as resizing them has failed, causing us to have lost at least the render target.
     pub(crate) invalidate_devices: Arc<AtomicBool>,
+    /// Shared wgpu GPU context; cloned into each window so device recovery is
+    /// coordinated across all surfaces.
+    #[cfg(feature = "wgpu")]
+    pub(crate) gpu_context: gpui_wgpu::GpuContext,
 }
 
 struct PlatformWindowCreateContext {

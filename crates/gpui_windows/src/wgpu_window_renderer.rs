@@ -11,12 +11,11 @@ use crate::directx_renderer::DirectXRenderer;
 /// or (when the `wgpu` feature is enabled) a wgpu-backed renderer.
 ///
 /// The `DirectX` arm is the default and is always present.  The `Wgpu` arm is
-/// compiled only under `--features wgpu`; it is defined here so the scaffolding
-/// compiles, but it is not instantiated until Phase 2.
+/// compiled only under `--features wgpu` and selected at runtime via
+/// `GPUI_RENDERER=wgpu`; Phase 4 will flip the default.
 pub(crate) enum WindowsRenderer {
     DirectX(DirectXRenderer),
     #[cfg(feature = "wgpu")]
-    #[allow(dead_code)] // constructed in Phase 2
     Wgpu {
         renderer: gpui_wgpu::WgpuRenderer,
         raw: crate::raw_window::RawWindow,
