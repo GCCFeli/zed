@@ -101,12 +101,11 @@ impl WgpuContext {
 
     #[cfg(target_family = "wasm")]
     pub async fn new_web() -> anyhow::Result<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
             flags: wgpu::InstanceFlags::default(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            display: None,
         });
 
         let adapter = instance
@@ -180,9 +179,12 @@ impl WgpuContext {
         ))
     }
 
+    // wgpu 27's `InstanceDescriptor` has no `display` field (that was added in
+    // wgpu 29). On wgpu 27 the display handle is supplied at surface-creation
+    // time via `SurfaceTargetUnsafe`, so the instance needs no display here.
     #[cfg(not(target_family = "wasm"))]
-    pub fn instance(display: Box<dyn wgpu::wgt::WgpuHasDisplayHandle>) -> wgpu::Instance {
-        wgpu::Instance::new(wgpu::InstanceDescriptor {
+    pub fn instance() -> wgpu::Instance {
+        wgpu::Instance::new(&wgpu::InstanceDescriptor {
             #[cfg(target_os = "windows")]
             backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
             #[cfg(not(target_os = "windows"))]
@@ -190,7 +192,6 @@ impl WgpuContext {
             flags: wgpu::InstanceFlags::default(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            display: Some(display),
         })
     }
 
@@ -228,7 +229,7 @@ impl WgpuContext {
         bool,
         TextureFormat,
     )> {
-        let mut adapters: Vec<_> = instance.enumerate_adapters(wgpu::Backends::all()).await;
+        let mut adapters: Vec<_> = instance.enumerate_adapters(wgpu::Backends::all());
 
         if adapters.is_empty() {
             anyhow::bail!("No GPU adapters found");
@@ -368,7 +369,7 @@ impl WgpuContext {
 
         let (device, queue, dual_source_blending, color_atlas_texture_format) =
             Self::create_device(adapter).await?;
-        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let test_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -383,7 +384,7 @@ impl WgpuContext {
 
         surface.configure(&device, &test_config);
 
-        let error = error_scope.pop().await;
+        let error = device.pop_error_scope().await;
         if let Some(e) = error {
             anyhow::bail!("surface configuration failed: {e}");
         }

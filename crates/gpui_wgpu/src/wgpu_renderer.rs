@@ -196,10 +196,10 @@ impl WgpuRenderer {
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
 
+        let raw_window_handle = window_handle.as_raw();
         let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            // Fall back to the display handle already provided via InstanceDescriptor::display.
-            raw_display_handle: None,
-            raw_window_handle: window_handle.as_raw(),
+            raw_display_handle: raw_display_handle_for(raw_window_handle)?,
+            raw_window_handle,
         };
 
         // Use the existing context's instance if available, otherwise create a new one.
@@ -209,7 +209,7 @@ impl WgpuRenderer {
             .borrow()
             .as_ref()
             .map(|ctx| ctx.instance.clone())
-            .unwrap_or_else(|| WgpuContext::instance(Box::new(window.clone())));
+            .unwrap_or_else(|| WgpuContext::instance());
 
         // Safety: The caller guarantees that the window handle is valid for the
         // lifetime of this renderer. In practice, the RawWindow struct is created
@@ -688,8 +688,8 @@ impl WgpuRenderer {
                                module: &wgpu::ShaderModule| {
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(&format!("{name}_layout")),
-                bind_group_layouts: &[Some(globals_layout), Some(data_layout)],
-                immediate_size: 0,
+                bind_group_layouts: &[globals_layout, data_layout],
+                push_constant_ranges: &[],
             });
 
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -722,7 +722,7 @@ impl WgpuRenderer {
                     mask: !0,
                     alpha_to_coverage_enabled: false,
                 },
-                multiview_mask: None,
+                multiview: None,
                 cache: None,
             })
         };
@@ -1114,11 +1114,24 @@ impl WgpuRenderer {
 
         self.atlas.before_frame();
 
+        // wgpu 27 returns `Result<SurfaceTexture, SurfaceError>` here (wgpu 29
+        // unified this into a `CurrentSurfaceTexture` enum). Map back to the
+        // Result-based API: a suboptimal frame is `Ok` with `suboptimal == true`.
         let frame = match self.resources().surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                // Textures must be destroyed before the surface can be reconfigured.
-                drop(frame);
+            Ok(frame) => {
+                if frame.suboptimal {
+                    // Textures must be destroyed before the surface can be reconfigured.
+                    drop(frame);
+                    let surface_config = self.surface_config.clone();
+                    let resources = self.resources_mut();
+                    resources
+                        .surface
+                        .configure(&resources.device, &surface_config);
+                    return false;
+                }
+                frame
+            }
+            Err(wgpu::SurfaceError::Lost) | Err(wgpu::SurfaceError::Outdated) => {
                 let surface_config = self.surface_config.clone();
                 let resources = self.resources_mut();
                 resources
@@ -1126,20 +1139,17 @@ impl WgpuRenderer {
                     .configure(&resources.device, &surface_config);
                 return false;
             }
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                let surface_config = self.surface_config.clone();
-                let resources = self.resources_mut();
-                resources
-                    .surface
-                    .configure(&resources.device, &surface_config);
+            Err(wgpu::SurfaceError::Timeout) => {
                 return false;
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return false;
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
+            Err(wgpu::SurfaceError::OutOfMemory) => {
                 *self.last_error.lock().unwrap() =
-                    Some("Surface texture validation error".to_string());
+                    Some("Surface texture acquisition failed: out of memory".to_string());
+                return false;
+            }
+            Err(wgpu::SurfaceError::Other) => {
+                *self.last_error.lock().unwrap() =
+                    Some("Surface texture acquisition failed".to_string());
                 return false;
             }
         };
@@ -1806,7 +1816,7 @@ impl WgpuRenderer {
             // may need more time to come back (e.g. after suspend/resume).
             std::thread::sleep(std::time::Duration::from_millis(350));
 
-            let instance = WgpuContext::instance(Box::new(window.clone()));
+            let instance = WgpuContext::instance();
             let surface = create_surface(&instance, window_handle.as_raw())?;
             let new_context =
                 WgpuContext::new_rejecting_software(instance, &surface, self.compositor_gpu)?;
@@ -1847,16 +1857,42 @@ impl WgpuRenderer {
     }
 }
 
+/// Derive a `RawDisplayHandle` from a `RawWindowHandle`.
+///
+/// wgpu 29's `SurfaceTargetUnsafe::RawHandle.raw_display_handle` is an `Option`
+/// (the display can instead be supplied to the instance), but wgpu 27 requires a
+/// concrete `RawDisplayHandle`. For the windowing systems whose display handle
+/// carries no data (Win32, AppKit, Android) we can reconstruct it from the
+/// window handle variant, which is all the Vulkan/D3D surface creation needs.
+#[cfg(not(target_family = "wasm"))]
+fn raw_display_handle_for(
+    window: raw_window_handle::RawWindowHandle,
+) -> anyhow::Result<raw_window_handle::RawDisplayHandle> {
+    use raw_window_handle::{RawDisplayHandle as D, RawWindowHandle as W};
+    Ok(match window {
+        W::Win32(_) | W::WinRt(_) => {
+            D::Windows(raw_window_handle::WindowsDisplayHandle::new())
+        }
+        W::AppKit(_) => D::AppKit(raw_window_handle::AppKitDisplayHandle::new()),
+        W::AndroidNdk(_) => D::Android(raw_window_handle::AndroidDisplayHandle::new()),
+        other => anyhow::bail!(
+            "Cannot derive a display handle for window handle {other:?} on wgpu 27; \
+             a windowing system with a non-empty display handle (X11/Wayland) must \
+             supply it explicitly."
+        ),
+    })
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn create_surface(
     instance: &wgpu::Instance,
     raw_window_handle: raw_window_handle::RawWindowHandle,
 ) -> anyhow::Result<wgpu::Surface<'static>> {
+    let raw_display_handle = raw_display_handle_for(raw_window_handle)?;
     unsafe {
         instance
             .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                // Fall back to the display handle already provided via InstanceDescriptor::display.
-                raw_display_handle: None,
+                raw_display_handle,
                 raw_window_handle,
             })
             .map_err(|e| anyhow::anyhow!("{e}"))

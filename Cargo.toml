@@ -817,7 +817,11 @@ which = "6.0.0"
 wasm-bindgen = "0.2.120"
 web-time = "1.1.0"
 webrtc-sys = "0.3.23"
-wgpu = { git = "https://github.com/zed-industries/wgpu.git", rev = "357a0c56e0070480ad9daea5d2eaa83150b79e88" }
+# Downgraded from the zed wgpu-29 fork to crates.io wgpu 27 to match Bevy 0.18,
+# so GPUI and Bevy resolve to the SAME wgpu crate and can share a device.
+# dx12 backend is disabled: its wgpu-hal-27 code targets the `windows` 0.58 crate
+# and conflicts with zed's pinned `windows` 0.61. We render on Vulkan anyway.
+wgpu = { version = "27", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
 windows-core = "0.61"
 yaml-rust2 = "0.8"
 yawc = "0.2.5"
