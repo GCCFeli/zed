@@ -132,9 +132,16 @@ impl WindowsWindowState {
             monitor_dpi / USER_DEFAULT_SCREEN_DPI as f32
         };
         let origin = logical_point(window_params.x as f32, window_params.y as f32, scale_factor);
+        // The window is created with `CW_USEDEFAULT`, so during `WM_NCCREATE` the
+        // `CREATESTRUCTW` width/height still hold the `CW_USEDEFAULT` sentinel
+        // (`i32::MIN`) rather than a real client size. Clamp to a 1px floor here:
+        // the DirectX renderer ignores this (it reads the HWND directly), but the
+        // wgpu renderer would otherwise try to size its swapchain to `i32::MIN as
+        // u32`, get clamped to `max_texture_dimension_2d`, and fail surface
+        // configuration. The real size arrives shortly after via `WM_SIZE`/`resize`.
         let physical_size = size(
-            DevicePixels(window_params.cx),
-            DevicePixels(window_params.cy),
+            DevicePixels(window_params.cx.max(1)),
+            DevicePixels(window_params.cy.max(1)),
         );
         let logical_size = physical_size.to_pixels(scale_factor);
         let fullscreen_restore_bounds = Bounds {

@@ -38,6 +38,8 @@ screen-capture = [
     "scap",
 ]
 windows-manifest = ["dep:embed-resource"]
+# Opt-in wgpu renderer on Windows (requires GPUI_RENDERER=wgpu at runtime).
+windows-wgpu = ["gpui_platform/windows-wgpu"]
 input-latency-histogram = ["dep:hdrhistogram"]
 
 [lib]
