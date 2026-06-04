@@ -40,6 +40,10 @@ screen-capture = [
 windows-manifest = ["dep:embed-resource"]
 # Opt-in wgpu renderer on Windows (requires GPUI_RENDERER=wgpu at runtime).
 windows-wgpu = ["gpui_platform/windows-wgpu"]
+# Pulls the `wgpu` crate into gpui core so the public API can expose the
+# shared wgpu device/queue/adapter/instance (see `SharedWgpu`). Enabled
+# transitively by the platform wgpu renderer via `gpui_windows/wgpu`.
+wgpu = ["dep:wgpu"]
 input-latency-histogram = ["dep:hdrhistogram"]
 
 [lib]
@@ -102,6 +106,7 @@ thiserror.workspace = true
 gpui_util.workspace = true
 hdrhistogram = { workspace = true, optional = true }
 waker-fn = "1.2.0"
+wgpu = { workspace = true, optional = true }
 lyon = "1.0"
 pin-project = "1.1.10"
 spin = "0.10.0"

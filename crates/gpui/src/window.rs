@@ -2204,6 +2204,26 @@ impl Window {
         self.platform_window.bounds()
     }
 
+    /// Returns the renderer's shared `wgpu` device/queue/adapter/instance when
+    /// this window is backed by the wgpu renderer (`GPUI_RENDERER=wgpu` with the
+    /// `windows-wgpu` feature). Returns `None` otherwise.
+    ///
+    /// Use this to drive another `wgpu`-based engine on the same device and
+    /// render zero-copy into textures GPUI can composite.
+    #[cfg(feature = "wgpu")]
+    pub fn wgpu_shared(&self) -> Option<crate::SharedWgpu> {
+        self.platform_window.wgpu_shared()
+    }
+
+    /// Composites external `wgpu` textures over this window's content each frame,
+    /// each sampled into its `bounds` (logical pixels). The textures must live on
+    /// the shared device from [`Window::wgpu_shared`]. Pass an empty vec to clear.
+    /// No-op unless the wgpu renderer is active.
+    #[cfg(feature = "wgpu")]
+    pub fn set_wgpu_overlays(&self, overlays: Vec<crate::WgpuOverlay>) {
+        self.platform_window.set_wgpu_overlays(overlays);
+    }
+
     /// Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
     /// This does not present the frame to screen - useful for visual testing where we want
     /// to capture what would be rendered without displaying it or requiring the window to be visible.

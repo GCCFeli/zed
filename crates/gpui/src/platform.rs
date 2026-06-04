@@ -610,8 +610,53 @@ pub struct RequestFrameOptions {
     pub force_render: bool,
 }
 
+/// A handle to the renderer's shared `wgpu` objects, so application code can
+/// drive another `wgpu`-based engine (e.g. Bevy) on the same device/queue and
+/// render zero-copy into textures GPUI can sample. All fields are cheap clones
+/// of internally `Arc`-shared handles.
+#[cfg(feature = "wgpu")]
+#[derive(Clone)]
+pub struct SharedWgpu {
+    /// The `wgpu` instance the renderer's surface was created from.
+    pub instance: wgpu::Instance,
+    /// The adapter GPUI selected.
+    pub adapter: wgpu::Adapter,
+    /// The shared logical device.
+    pub device: Arc<wgpu::Device>,
+    /// The shared command queue.
+    pub queue: Arc<wgpu::Queue>,
+    /// Info about the selected adapter.
+    pub adapter_info: wgpu::AdapterInfo,
+}
+
+/// An external `wgpu` texture to composite into the window each frame, sampled
+/// into `bounds` (logical pixels). The texture must live on the renderer's
+/// shared device (see [`SharedWgpu`]). Use this to display another `wgpu`
+/// engine's render target inside a GPUI window with zero copies.
+#[cfg(feature = "wgpu")]
+#[derive(Clone)]
+pub struct WgpuOverlay {
+    /// A view of the external texture to sample (RGBA, filterable).
+    pub view: wgpu::TextureView,
+    /// Destination rect in the window, in logical pixels.
+    pub bounds: Bounds<Pixels>,
+}
+
 #[expect(missing_docs)]
 pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+    /// Returns the renderer's shared `wgpu` objects when this window is backed
+    /// by the wgpu renderer, allowing another `wgpu` engine to share the device.
+    /// Returns `None` for non-wgpu renderers (D3D11, Metal) or before the
+    /// renderer is initialized.
+    #[cfg(feature = "wgpu")]
+    fn wgpu_shared(&self) -> Option<SharedWgpu> {
+        None
+    }
+
+    /// Sets the external `wgpu` textures composited over the scene each frame.
+    /// No-op for non-wgpu renderers. Pass an empty vec to clear.
+    #[cfg(feature = "wgpu")]
+    fn set_wgpu_overlays(&self, _overlays: Vec<WgpuOverlay>) {}
     fn bounds(&self) -> Bounds<Pixels>;
     fn is_maximized(&self) -> bool;
     fn window_bounds(&self) -> WindowBounds;

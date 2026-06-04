@@ -17,7 +17,9 @@ test-support = ["gpui/test-support"]
 screen-capture = ["gpui/screen-capture", "scap"]
 # Enables a wgpu-based renderer (DX12/Vulkan) that coexists with the native
 # D3D11 renderer. The active backend is selected at runtime via GPUI_RENDERER.
-wgpu = ["dep:gpui_wgpu"]
+# Also enables `gpui/wgpu` so gpui core exposes the shared device handle type
+# (`SharedWgpu`) that this renderer fills in via `PlatformWindow::wgpu_shared`.
+wgpu = ["dep:gpui_wgpu", "gpui/wgpu"]
 
 [dependencies]
 gpui.workspace = true

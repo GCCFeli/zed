@@ -1362,3 +1362,40 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
 
     return ycbcr_to_RGB * y_cb_cr;
 }
+
+// External RGBA texture (e.g. another wgpu engine's render target) sampled into
+// an element's bounds. Used for zero-copy compositing of a shared texture.
+struct ExternalParams {
+    bounds: Bounds,
+    content_mask: Bounds,
+}
+
+@group(1) @binding(0) var<uniform> external_locals: ExternalParams;
+@group(1) @binding(1) var t_external: texture_2d<f32>;
+@group(1) @binding(2) var s_external: sampler;
+
+struct ExternalVarying {
+    @builtin(position) position: vec4<f32>,
+    @location(0) texture_position: vec2<f32>,
+    @location(3) clip_distances: vec4<f32>,
+}
+
+@vertex
+fn vs_external(@builtin(vertex_index) vertex_id: u32) -> ExternalVarying {
+    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+
+    var out = ExternalVarying();
+    out.position = to_device_position(unit_vertex, external_locals.bounds);
+    out.texture_position = unit_vertex;
+    out.clip_distances = distance_from_clip_rect(unit_vertex, external_locals.bounds, external_locals.content_mask);
+    return out;
+}
+
+@fragment
+fn fs_external(input: ExternalVarying) -> @location(0) vec4<f32> {
+    if (any(input.clip_distances < vec4<f32>(0.0))) {
+        return vec4<f32>(0.0);
+    }
+    let color = textureSampleLevel(t_external, s_external, input.texture_position, 0.0);
+    return vec4<f32>(color.rgb, 1.0);
+}

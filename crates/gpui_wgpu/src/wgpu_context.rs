@@ -157,13 +157,26 @@ impl WgpuContext {
 
         let color_atlas_texture_format = Self::select_color_texture_format(adapter)?;
 
+        // When sharing this device with another wgpu engine (e.g. Bevy via
+        // `GPUI_WGPU_FULL_DEVICE=1`), request the adapter's full *limits* so the
+        // borrowing engine isn't constrained to GPUI's downlevel defaults
+        // (bind-group count, storage buffers, texture size, etc.). We deliberately
+        // do NOT request every adapter *feature* — exotic ones (ray tracing, etc.)
+        // can fail device creation — only the minimal set GPUI/Bevy actually need.
+        let full_device = std::env::var_os("GPUI_WGPU_FULL_DEVICE").is_some();
+        let required_limits = if full_device {
+            adapter.limits()
+        } else {
+            wgpu::Limits::downlevel_defaults()
+                .using_resolution(adapter.limits())
+                .using_alignment(adapter.limits())
+        };
+
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("gpui_device"),
                 required_features,
-                required_limits: wgpu::Limits::downlevel_defaults()
-                    .using_resolution(adapter.limits())
-                    .using_alignment(adapter.limits()),
+                required_limits,
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 trace: wgpu::Trace::Off,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),

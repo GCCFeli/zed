@@ -92,6 +92,7 @@ struct WgpuPipelines {
     poly_sprites: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
+    external: wgpu::RenderPipeline,
 }
 
 struct WgpuBindGroupLayouts {
@@ -99,6 +100,7 @@ struct WgpuBindGroupLayouts {
     instances: wgpu::BindGroupLayout,
     instances_with_texture: wgpu::BindGroupLayout,
     surfaces: wgpu::BindGroupLayout,
+    external: wgpu::BindGroupLayout,
 }
 
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
@@ -158,6 +160,22 @@ pub struct WgpuRenderer {
     device_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     surface_configured: bool,
     needs_redraw: bool,
+    /// External textures (e.g. another wgpu engine's render target) to composite
+    /// over the scene each frame, sampled into the given bounds.
+    external_textures: Vec<ExternalTextureDraw>,
+}
+
+/// A request to composite an externally-provided `wgpu` texture into a rect of
+/// the window, sampled with bilinear filtering. The texture must live on the
+/// same device as the renderer (e.g. obtained via the shared GPU context).
+#[derive(Clone)]
+pub struct ExternalTextureDraw {
+    /// A view of the external texture to sample (RGBA, filterable).
+    pub view: wgpu::TextureView,
+    /// Destination rect in the window, in scaled (device) pixels.
+    pub bounds: Bounds<ScaledPixels>,
+    /// Clip rect; fragments outside it are discarded. Usually equal to `bounds`.
+    pub content_mask: Bounds<ScaledPixels>,
 }
 
 impl WgpuRenderer {
@@ -488,6 +506,7 @@ impl WgpuRenderer {
             device_lost: context.device_lost_flag(),
             surface_configured: true,
             needs_redraw: false,
+            external_textures: Vec::new(),
         })
     }
 
@@ -607,11 +626,46 @@ impl WgpuRenderer {
             ],
         });
 
+        let external = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("external_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(
+                            std::mem::size_of::<SurfaceParams>() as u64
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
         WgpuBindGroupLayouts {
             globals,
             instances,
             instances_with_texture,
             surfaces,
+            external,
         }
     }
 
@@ -872,6 +926,18 @@ impl WgpuRenderer {
             &layouts.globals,
             &layouts.surfaces,
             wgpu::PrimitiveTopology::TriangleStrip,
+            &[Some(color_target.clone())],
+            1,
+            &shader_module,
+        );
+
+        let external = create_pipeline(
+            "external",
+            "vs_external",
+            "fs_external",
+            &layouts.globals,
+            &layouts.external,
+            wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target)],
             1,
             &shader_module,
@@ -887,6 +953,7 @@ impl WgpuRenderer {
             subpixel_sprites,
             poly_sprites,
             surfaces,
+            external,
         }
     }
 
@@ -1077,6 +1144,88 @@ impl WgpuRenderer {
 
     pub fn max_texture_size(&self) -> u32 {
         self.max_texture_size
+    }
+
+    /// Returns clones of the shared `wgpu` objects backing this renderer so
+    /// another `wgpu` engine (e.g. Bevy) can render on the same device/queue.
+    /// All handles are `Arc`/internally-shared clones — no GPU resources are
+    /// duplicated. Returns `None` when the shared context is unavailable (e.g.
+    /// the web backend, or during device-loss recovery).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn shared_handles(
+        &self,
+    ) -> Option<(
+        wgpu::Instance,
+        wgpu::Adapter,
+        Arc<wgpu::Device>,
+        Arc<wgpu::Queue>,
+        wgpu::AdapterInfo,
+    )> {
+        let context = self.context.as_ref()?;
+        let context = context.borrow();
+        let context = context.as_ref()?;
+        let resources = self.resources.as_ref()?;
+        Some((
+            context.instance.clone(),
+            context.adapter.clone(),
+            Arc::clone(&resources.device),
+            Arc::clone(&resources.queue),
+            self.adapter_info.clone(),
+        ))
+    }
+
+    /// Sets the external textures composited over the scene each frame. Pass an
+    /// empty vec to clear. Cheap to call every frame; views are clone handles.
+    pub fn set_external_textures(&mut self, draws: Vec<ExternalTextureDraw>) {
+        self.external_textures = draws;
+    }
+
+    fn draw_external_textures(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.external_textures.is_empty() {
+            return;
+        }
+        let resources = self.resources();
+        for draw in &self.external_textures {
+            let params = SurfaceParams {
+                bounds: draw.bounds.into(),
+                content_mask: draw.content_mask.into(),
+            };
+            let uniform = resources.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("external_params"),
+                size: std::mem::size_of::<SurfaceParams>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            resources
+                .queue
+                .write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
+
+            let bind_group = resources
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("external_bind_group"),
+                    layout: &resources.bind_group_layouts.external,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&draw.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
+                        },
+                    ],
+                });
+
+            pass.set_pipeline(&resources.pipelines.external);
+            pass.set_bind_group(0, &resources.globals_bind_group, &[]);
+            pass.set_bind_group(1, &bind_group, &[]);
+            pass.draw(0..4, 0..1);
+        }
     }
 
     pub fn draw(&mut self, scene: &Scene) -> bool {
@@ -1320,6 +1469,12 @@ impl WgpuRenderer {
                         overflow = true;
                         break;
                     }
+                }
+
+                // Composite external engine textures (e.g. Bevy) on top of the
+                // GPUI scene, sampling each into its bounds on the same device.
+                if !overflow {
+                    self.draw_external_textures(&mut pass);
                 }
             }
 

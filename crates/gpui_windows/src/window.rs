@@ -1016,6 +1016,28 @@ impl PlatformWindow for WindowsWindow {
         self.state.renderer.borrow().gpu_specs()
     }
 
+    #[cfg(feature = "wgpu")]
+    fn wgpu_shared(&self) -> Option<gpui::SharedWgpu> {
+        self.state.renderer.borrow().shared_wgpu()
+    }
+
+    #[cfg(feature = "wgpu")]
+    fn set_wgpu_overlays(&self, overlays: Vec<gpui::WgpuOverlay>) {
+        let scale_factor = self.state.scale_factor.get();
+        let draws = overlays
+            .into_iter()
+            .map(|overlay| {
+                let bounds = overlay.bounds.scale(scale_factor);
+                gpui_wgpu::ExternalTextureDraw {
+                    view: overlay.view,
+                    bounds,
+                    content_mask: bounds,
+                }
+            })
+            .collect();
+        self.state.renderer.borrow_mut().set_external_textures(draws);
+    }
+
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
         let scale_factor = self.state.scale_factor.get();
         let caret_position = POINT {

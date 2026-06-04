@@ -61,6 +61,38 @@ impl WindowsRenderer {
         }
     }
 
+    /// Sets the external textures composited over the scene (wgpu renderer only).
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn set_external_textures(
+        &mut self,
+        draws: Vec<gpui_wgpu::ExternalTextureDraw>,
+    ) {
+        if let WindowsRenderer::Wgpu { renderer, .. } = self {
+            renderer.set_external_textures(draws);
+        }
+    }
+
+    /// Returns the shared `wgpu` device/queue/adapter/instance when this is the
+    /// wgpu renderer, so application code can drive another wgpu engine on the
+    /// same device. `None` for the D3D11 renderer.
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn shared_wgpu(&self) -> Option<gpui::SharedWgpu> {
+        match self {
+            WindowsRenderer::DirectX(_) => None,
+            WindowsRenderer::Wgpu { renderer, .. } => {
+                let (instance, adapter, device, queue, adapter_info) =
+                    renderer.shared_handles()?;
+                Some(gpui::SharedWgpu {
+                    instance,
+                    adapter,
+                    device,
+                    queue,
+                    adapter_info,
+                })
+            }
+        }
+    }
+
     /// Resize the renderer's drawable surface.
     ///
     /// Returns an error only for the D3D11 path (where resize can fail with a
