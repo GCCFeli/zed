@@ -4078,6 +4078,30 @@ impl Window {
         });
     }
 
+    /// Paint an externally-rendered `wgpu` texture into the scene at the current
+    /// z-index. The texture composites as a normal layer — anything painted
+    /// after it (dialogs, drag previews, sibling elements) draws on top, and it
+    /// is clipped to the current content mask. The texture must live on the
+    /// renderer's shared device (see [`Window::wgpu_shared`]).
+    ///
+    /// Call only during the paint phase of element drawing (e.g. from a
+    /// `canvas` paint callback). No-op unless the wgpu renderer is active.
+    #[cfg(feature = "wgpu")]
+    pub fn paint_external_texture(&mut self, bounds: Bounds<Pixels>, texture: wgpu::TextureView) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            external_texture: Some(texture),
+        });
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         for frame_index in 0..data.frame_count() {

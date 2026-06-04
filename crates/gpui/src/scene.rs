@@ -723,6 +723,11 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(target_os = "macos")]
     pub image_buffer: core_video::pixel_buffer::CVPixelBuffer,
+    /// An externally-rendered `wgpu` texture (e.g. from another engine sharing
+    /// GPUI's device) to composite at this surface's bounds. Drawn as a normal
+    /// z-ordered scene layer, so anything painted later covers it.
+    #[cfg(feature = "wgpu")]
+    pub external_texture: Option<wgpu::TextureView>,
 }
 
 impl From<PaintSurface> for Primitive {

@@ -1180,51 +1180,78 @@ impl WgpuRenderer {
         self.external_textures = draws;
     }
 
-    fn draw_external_textures(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.external_textures.is_empty() {
-            return;
-        }
+    /// Draws a single external texture into `params.bounds`, clipped to
+    /// `params.content_mask`, using the `external` pipeline. Shared by the
+    /// z-ordered scene-surface path and the (legacy) post-scene overlay path.
+    fn draw_external_quad(
+        &self,
+        view: &wgpu::TextureView,
+        params: SurfaceParams,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) {
         let resources = self.resources();
+        let uniform = resources.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("external_params"),
+            size: std::mem::size_of::<SurfaceParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        resources
+            .queue
+            .write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
+
+        let bind_group = resources
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("external_bind_group"),
+                layout: &resources.bind_group_layouts.external,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
+                    },
+                ],
+            });
+
+        pass.set_pipeline(&resources.pipelines.external);
+        pass.set_bind_group(0, &resources.globals_bind_group, &[]);
+        pass.set_bind_group(1, &bind_group, &[]);
+        pass.draw(0..4, 0..1);
+    }
+
+    /// Draws external-texture scene surfaces (`PaintSurface { external_texture }`)
+    /// in z-order, as part of the main pass. This is the correct path: anything
+    /// painted later in the scene composites on top of these textures.
+    fn draw_surfaces(&self, surfaces: &[gpui::PaintSurface], pass: &mut wgpu::RenderPass<'_>) {
+        for surface in surfaces {
+            let Some(view) = surface.external_texture.as_ref() else {
+                continue;
+            };
+            let params = SurfaceParams {
+                bounds: surface.bounds.into(),
+                content_mask: surface.content_mask.bounds.into(),
+            };
+            self.draw_external_quad(view, params, pass);
+        }
+    }
+
+    /// Legacy post-scene overlay path (drawn on top of everything). Kept for the
+    /// standalone demo; prefer `paint_external_texture` (z-ordered) for real UIs.
+    fn draw_external_textures(&self, pass: &mut wgpu::RenderPass<'_>) {
         for draw in &self.external_textures {
             let params = SurfaceParams {
                 bounds: draw.bounds.into(),
                 content_mask: draw.content_mask.into(),
             };
-            let uniform = resources.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("external_params"),
-                size: std::mem::size_of::<SurfaceParams>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            resources
-                .queue
-                .write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
-
-            let bind_group = resources
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("external_bind_group"),
-                    layout: &resources.bind_group_layouts.external,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: uniform.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&draw.view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
-                        },
-                    ],
-                });
-
-            pass.set_pipeline(&resources.pipelines.external);
-            pass.set_bind_group(0, &resources.globals_bind_group, &[]);
-            pass.set_bind_group(1, &bind_group, &[]);
-            pass.draw(0..4, 0..1);
+            self.draw_external_quad(&draw.view, params, pass);
         }
     }
 
@@ -1459,9 +1486,11 @@ impl WgpuRenderer {
                                 &mut instance_offset,
                                 &mut pass,
                             ),
-                        PrimitiveBatch::Surfaces(_surfaces) => {
-                            // Surfaces are macOS-only for video playback
-                            // Not implemented for Linux/wgpu
+                        PrimitiveBatch::Surfaces(range) => {
+                            // Composite external-engine textures (e.g. Bevy)
+                            // z-ordered within the scene, so later elements
+                            // (dialogs, drag previews) draw on top of them.
+                            self.draw_surfaces(&scene.surfaces[range], &mut pass);
                             true
                         }
                     };
